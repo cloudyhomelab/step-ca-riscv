@@ -1,0 +1,145 @@
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to rebuild and publish as the next revision
+        type: choice
+        options: [step-ca, step-cli]
+
+permissions: {}
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Never cancel on main: plan has already claimed the release revisions.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ARG: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || inputs.package }}
+        run: |
+          matrix=$(scripts/plan.sh "$EVENT" "$ARG")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          jq . <<<"$matrix"
+
+  # Runs on third-party hardware (RISE RISC-V Runners): read-only token only.
+  build:
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    runs-on: ubuntu-24.04-riscv
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PKG: ${{ matrix.package }}
+      REVISION: ${{ matrix.revision }}
+      # Fail if versions.json pins an older Go than upstream needs, instead of silently switching.
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/fetch.sh "$PKG"
+      - id: go
+        run: echo "version=$(jq -r .go versions.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache-dependency-path: work/${{ matrix.package }}/src/go.sum
+      - name: Install nfpm
+        run: go install "$(jq -r '.tools.nfpm | "\(.module)@\(.version)"' versions.json)"
+      - id: build
+        run: scripts/build.sh "$PKG"
+      - run: scripts/test.sh "$PKG"
+      - id: package
+        # Package after failed tests too, so the results are uploaded as evidence.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          NFPM_MAINTAINER: ${{ github.repository_owner }} <${{ github.repository_owner }}@users.noreply.github.com>
+        run: |
+          scripts/package.sh "$PKG" "$REVISION"
+          scripts/notes.sh "$PKG" "$REVISION"
+      - if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg-${{ matrix.package }}
+          path: |
+            dist/${{ matrix.package }}
+            work/${{ matrix.package }}/release-notes.md
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    runs-on: ubuntu-24.04-riscv
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pkg-*
+          merge-multiple: true
+          path: in
+      - name: Collect packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir debs
+          cp in/dist/*/*.deb debs/
+          for p in $(jq -r '.packages | keys[]' versions.json); do
+            compgen -G "debs/${p}_*.deb" >/dev/null || scripts/fetch-released-deb.sh "$p" debs
+          done
+          ls -l debs
+      - run: docker run --rm -v "$PWD/debs:/debs:ro" -v "$PWD/scripts:/scripts:ro" debian:trixie bash /scripts/smoke.sh /debs
+
+  release:
+    needs: [plan, smoke]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PKG: ${{ matrix.package }}
+      TAG: ${{ matrix.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pkg-${{ matrix.package }}
+          path: in
+      - run: cd "in/dist/$PKG" && sha256sum -- * > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: in/dist/${{ matrix.package }}/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ matrix.package }} ${{ matrix.version }}-${{ matrix.revision }} (riscv64)
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TITLE" --notes-file "in/work/$PKG/release-notes.md" "in/dist/$PKG"/*

@@ -1,0 +1,28 @@
+# Package name and install paths match upstream's .goreleaser.yml.
+# scripts/package.sh sets ${NFPM_*} and runs nfpm from work/<package>/,
+# because nfpm does not expand variables in contents paths.
+name: step-ca
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${NFPM_VERSION}
+release: ${NFPM_RELEASE}
+section: utils
+priority: optional
+maintainer: ${NFPM_MAINTAINER}
+homepage: https://github.com/smallstep/certificates
+license: Apache 2.0
+description: |-
+  step-ca is an online certificate authority for secure, automated certificate management.
+  Unofficial build of the upstream release; not published by Smallstep.
+# cgo build (PKCS#11), so unlike upstream's static binary it links glibc.
+depends:
+  - libc6
+contents:
+  - src: ./step-ca
+    dst: /usr/bin/step-ca
+    file_info:
+      mode: 0755
+  - src: ./src/debian/copyright
+    dst: /usr/share/doc/step-ca/copyright
+  - src: ./src/LICENSE
+    dst: /usr/share/doc/step-ca/LICENSE

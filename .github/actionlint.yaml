@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # RISE RISC-V Runners (third-party GitHub App)
+  labels:
+    - ubuntu-24.04-riscv

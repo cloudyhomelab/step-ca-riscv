@@ -1,0 +1,42 @@
+{
+  "go": "1.27.4",
+  "packages": {
+    "step-ca": {
+      "repo": "smallstep/certificates",
+      "version": "v0.30.2",
+      "main": "./cmd/step-ca",
+      "cgo": true,
+      "tags": ["noyubikey"],
+      "binary": "step-ca",
+      "archive": {
+        "name": "step-ca",
+        "wrap": false,
+        "binary": "step-ca",
+        "extra": []
+      },
+      "skip_tests": []
+    },
+    "step-cli": {
+      "repo": "smallstep/cli",
+      "version": "v0.31.0",
+      "main": "./cmd/step",
+      "cgo": false,
+      "tags": [],
+      "binary": "step-cli",
+      "archive": {
+        "name": "step",
+        "wrap": true,
+        "binary": "bin/step",
+        "extra": ["autocomplete"]
+      },
+      "skip_tests": []
+    }
+  },
+  "tools": {
+    "nfpm": {
+      "repo": "goreleaser/nfpm",
+      "version": "v2.49.0",
+      "module": "github.com/goreleaser/nfpm/v2/cmd/nfpm"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+# Package name, install paths and maintainer scripts match upstream's .goreleaser.yml.
+# scripts/package.sh sets ${NFPM_*} and runs nfpm from work/<package>/,
+# because nfpm does not expand variables in contents paths.
+name: step-cli
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${NFPM_VERSION}
+release: ${NFPM_RELEASE}
+section: utils
+priority: optional
+maintainer: ${NFPM_MAINTAINER}
+homepage: https://github.com/smallstep/cli
+license: Apache 2.0
+description: |-
+  step-cli lets you build, operate, and automate Public Key Infrastructure (PKI) systems and workflows.
+  Unofficial build of the upstream release; not published by Smallstep.
+contents:
+  - src: ./step-cli
+    dst: /usr/bin/step-cli
+    file_info:
+      mode: 0755
+  - src: ./src/debian/copyright
+    dst: /usr/share/doc/step-cli/copyright
+  - src: ./src/LICENSE
+    dst: /usr/share/doc/step-cli/LICENSE
+scripts:
+  postinstall: ./src/scripts/postinstall.sh
+  postremove: ./src/scripts/postremove.sh

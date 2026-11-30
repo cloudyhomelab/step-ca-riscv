@@ -9,7 +9,7 @@ set -euxo pipefail
 debs=$1
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends ca-certificates curl softhsm2 opensc openssl pkcs11-provider
+apt-get install -y -qq --no-install-recommends ca-certificates curl softhsm2 opensc openssl pkcs11-provider gdb
 apt-get install -y -qq "$debs"/step-ca_*.deb "$debs"/step-cli_*.deb
 
 step version
@@ -26,9 +26,31 @@ pkcs11-tool --module "$module" --token-label smoke --login --pin "$pin" \
 
 step certificate create "Smoke Root" root.crt root.key --profile root-ca --no-password --insecure
 
-PKCS11_PROVIDER_MODULE=$module openssl req -new -provider default -provider pkcs11 \
-  -key "pkcs11:token=smoke;object=intermediate;type=private?pin-value=$pin" \
-  -subj "/CN=Smoke Intermediate" -out intermediate.csr
+# no-deinit: SoftHSM2 (like OpenSC) uses OpenSSL itself, and finalizing it from
+# inside OpenSSL's provider teardown can crash the process.
+cat > openssl.cnf <<EOF
+openssl_conf = openssl_init
+[openssl_init]
+providers = provider_sect
+[provider_sect]
+default = default_sect
+pkcs11 = pkcs11_sect
+[default_sect]
+activate = 1
+[pkcs11_sect]
+pkcs11-module-path = $module
+pkcs11-module-quirks = no-deinit
+activate = 1
+EOF
+csr=(req -new -key "pkcs11:token=smoke;object=intermediate;type=private?pin-value=$pin"
+  -subj "/CN=Smoke Intermediate" -out intermediate.csr)
+if ! OPENSSL_CONF=$work/openssl.cnf openssl "${csr[@]}"; then
+  ls -l intermediate.csr || true
+  OPENSSL_CONF=$work/openssl.cnf PKCS11_PROVIDER_DEBUG=file:/dev/stderr,level:2 \
+    gdb -q -batch -ex run -ex bt --args openssl "${csr[@]}" || true
+  exit 1
+fi
+openssl req -verify -noout -in intermediate.csr
 step certificate sign --profile intermediate-ca intermediate.csr root.crt root.key > intermediate.crt
 
 cat > ca.json <<EOF
